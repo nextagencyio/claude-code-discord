@@ -64,6 +64,13 @@ export const PROGRESS_FILE_INSTRUCTION =
   `next, and any important state or file paths. Keep it a tight summary rather than a full ` +
   `transcript, so that a future session can read PROGRESS.md and resume the work after a restart.`;
 
+// The CLI stops background agents 10m after the last turn by default, which
+// kills long subagent work (e.g. a rebuild) mid-flight. Match the bot's own
+// 30-minute subagent watchdog instead. Spawned CLIs inherit this env.
+if (!Deno.env.get("CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS")) {
+  Deno.env.set("CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS", String(30 * 60 * 1000));
+}
+
 // Wrapper for the AI CLI query function
 export async function sendToClaudeCode(
   workDir: string,
@@ -154,6 +161,11 @@ export async function sendToClaudeCode(
 
       let timeoutId: ReturnType<typeof setTimeout> | null = null;
       let pendingSubagents = 0;
+      // Background agents (Agent tool, run_in_background) return a tool_result
+      // immediately and keep working silently — often after the turn ends,
+      // while the CLI waits for them. Once one is launched, keep the extended
+      // timeout for the rest of the run so the watchdog doesn't kill it.
+      let backgroundAgentLaunched = false;
       let subagentStartTime = 0;
       let heartbeatIntervalId: ReturnType<typeof setInterval> | null = null;
 
@@ -210,7 +222,7 @@ export async function sendToClaudeCode(
           console.log(`Claude Code: First message received (type: ${message.type})`);
         }
         // Reset activity timeout (use extended timeout if sub-agents are running)
-        resetActivityTimeout(pendingSubagents > 0 ? SUBAGENT_TIMEOUT : undefined);
+        resetActivityTimeout(pendingSubagents > 0 || backgroundAgentLaunched ? SUBAGENT_TIMEOUT : undefined);
         // Check AbortSignal to stop iteration
         if (controller.signal.aborted) {
           console.log(`Claude Code: Abort signal detected, stopping iteration`);
@@ -230,8 +242,13 @@ export async function sendToClaudeCode(
           // deno-lint-ignore no-explicit-any
           const taskTools = (message as any).message.content.filter(
             // deno-lint-ignore no-explicit-any
-            (c: any) => c.type === 'tool_use' && c.name === 'Task'
+            (c: any) => c.type === 'tool_use' && (c.name === 'Task' || c.name === 'Agent')
           );
+          // Agent defaults to background; Task only when explicitly asked.
+          // deno-lint-ignore no-explicit-any
+          if (taskTools.some((c: any) => c.name === 'Agent' ? c.input?.run_in_background !== false : c.input?.run_in_background === true)) {
+            backgroundAgentLaunched = true;
+          }
           if (taskTools.length > 0) {
             pendingSubagents += taskTools.length;
             if (subagentStartTime === 0) subagentStartTime = Date.now();
@@ -255,7 +272,7 @@ export async function sendToClaudeCode(
               console.log(`Claude Code: All sub-agents completed (ran for ${Math.floor((Date.now() - subagentStartTime) / 60000)}m)`);
               stopSubagentHeartbeat();
               subagentStartTime = 0;
-              resetActivityTimeout(); // Back to normal timeout
+              resetActivityTimeout(backgroundAgentLaunched ? SUBAGENT_TIMEOUT : undefined); // Back to normal timeout unless bg agents are out
             }
           }
         }
