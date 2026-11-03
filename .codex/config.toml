@@ -1,0 +1,18 @@
+[mcp_servers.brave-search]
+command = "npx"
+args = [
+    "-y",
+    "@anthropic-ai/brave-search-mcp",
+]
+env_vars = ["BRAVE_API_KEY"]
+
+[mcp_servers.playwright]
+command = "npx"
+args = ["@playwright/mcp@latest"]
+
+[mcp_servers.sequential-thinking]
+command = "npx"
+args = [
+    "-y",
+    "@anthropic-ai/sequential-thinking-mcp",
+]
