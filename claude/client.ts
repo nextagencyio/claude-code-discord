@@ -64,11 +64,13 @@ export const PROGRESS_FILE_INSTRUCTION =
   `next, and any important state or file paths. Keep it a tight summary rather than a full ` +
   `transcript, so that a future session can read PROGRESS.md and resume the work after a restart.`;
 
-// The CLI stops background agents 10m after the last turn by default, which
-// kills long subagent work (e.g. a rebuild) mid-flight. Match the bot's own
-// 30-minute subagent watchdog instead. Spawned CLIs inherit this env.
+// How long background agents may keep working after the last turn. The CLI
+// stops them 10m after the last turn by default, and 30m still cut off
+// multi-hour builds (a product, a plugin suite) mid-flight. The bot's
+// subagent watchdog below uses the same limit. Spawned CLIs inherit this env.
+const BACKGROUND_AGENT_CEILING_MS = 3 * 60 * 60 * 1000;
 if (!Deno.env.get("CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS")) {
-  Deno.env.set("CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS", String(30 * 60 * 1000));
+  Deno.env.set("CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS", String(BACKGROUND_AGENT_CEILING_MS));
 }
 
 // Wrapper for the AI CLI query function
@@ -155,7 +157,7 @@ export async function sendToClaudeCode(
       // Activity timeout: abort if no messages for 5 minutes (handles hung CLI)
       const ACTIVITY_TIMEOUT = 5 * 60 * 1000;
       // Extended timeout when sub-agents (Task tool) are running
-      const SUBAGENT_TIMEOUT = 30 * 60 * 1000;
+      const SUBAGENT_TIMEOUT = BACKGROUND_AGENT_CEILING_MS;
       // How often to send heartbeat messages while sub-agents work
       const HEARTBEAT_INTERVAL = 2 * 60 * 1000;
 
