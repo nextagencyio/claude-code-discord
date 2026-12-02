@@ -541,8 +541,13 @@ export async function createClaudeCodeBot(config: BotConfig) {
       if (provider.name === "claude-code") {
         // Claude Code uses the existing onClaude handler which wraps sendToClaudeCode
         // with full streaming JSON support, sub-agent heartbeats, etc.
+        const startedWith = session.sessionId;
         const result = await allHandlers.claude.onClaude(ctx, prompt, session.sessionId || undefined, channelSendFn, controller, session.mcpServers);
-        session.sessionId = result.sessionId;
+        // Never drop a live session just because one run came back without an
+        // ID (abort, watchdog, error). If /new cleared it mid-run, respect that.
+        if (session.sessionId === startedWith) {
+          session.sessionId = result.sessionId || session.sessionId;
+        }
       } else {
         // Generic provider path — uses provider.sendPrompt() with onMessage callback
 

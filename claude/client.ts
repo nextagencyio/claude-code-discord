@@ -251,6 +251,27 @@ export async function sendToClaudeCode(
           if (taskTools.some((c: any) => c.name === 'Agent' ? c.input?.run_in_background !== false : c.input?.run_in_background === true)) {
             backgroundAgentLaunched = true;
           }
+          // Long shell work is silent too: a background Bash or a Monitor wait
+          // re-invokes the model when it finishes (often after the turn ends),
+          // and a foreground Bash may legitimately run up to its own timeout.
+          // Without this the 5-minute watchdog kills the turn before the final
+          // reply is posted, and the channel just goes quiet.
+          // deno-lint-ignore no-explicit-any
+          const toolUses = (message as any).message.content.filter((c: any) => c.type === 'tool_use');
+          // deno-lint-ignore no-explicit-any
+          if (toolUses.some((c: any) => c.name === 'Monitor' || (c.name === 'Bash' && c.input?.run_in_background === true))) {
+            backgroundAgentLaunched = true;
+            resetActivityTimeout(SUBAGENT_TIMEOUT);
+          } else {
+            const longest = Math.max(0, ...toolUses
+              // deno-lint-ignore no-explicit-any
+              .filter((c: any) => c.name === 'Bash' && typeof c.input?.timeout === 'number')
+              // deno-lint-ignore no-explicit-any
+              .map((c: any) => c.input.timeout as number));
+            if (longest + 60_000 > ACTIVITY_TIMEOUT && !backgroundAgentLaunched && pendingSubagents === 0) {
+              resetActivityTimeout(longest + 60_000);
+            }
+          }
           if (taskTools.length > 0) {
             pendingSubagents += taskTools.length;
             if (subagentStartTime === 0) subagentStartTime = Date.now();
@@ -328,7 +349,8 @@ export async function sendToClaudeCode(
         return {
           messages: [],
           response: "",
-          sessionId: undefined,
+          // Keep the conversation: an aborted turn is still resumable.
+          sessionId: cleanedSessionId,
           aborted: true,
           modelUsed: "Default",
           stderrOutput: stderrLines.join('\n'),
@@ -345,7 +367,10 @@ export async function sendToClaudeCode(
     const result = await executeWithErrorHandling();
     
     if (result.aborted) {
-      return { response: "Request was cancelled", modelUsed: result.modelUsed, stderrOutput: result.stderrOutput };
+      // Return the session ID so the next message resumes instead of starting
+      // a fresh, memoryless session (that's how a cancelled or timed-out
+      // channel used to lose its whole context).
+      return { response: "Request was cancelled", sessionId: result.sessionId || cleanedSessionId, modelUsed: result.modelUsed, stderrOutput: result.stderrOutput };
     }
 
     messages.push(...result.messages);
